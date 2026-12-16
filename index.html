@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Vehicle Buyers — Daily Inventory Tool</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -574,19 +574,64 @@ async function onboardDealer() {
   } catch(e) { showS('ob-status','Error: '+e.toString(),'error'); }
 }
 
+// Arizona units first, then Texas; lowest price first inside each group.
+// Used by the PDF, Excel and Google Sheet exports.
+function sortByLocation(data){
+  var byPrice=function(a,b){return (parseFloat(a.SELLINGPRICE)||0)-(parseFloat(b.SELLINGPRICE)||0);};
+  return data.filter(r=>r.VEHICLELOCATION==='AZ').sort(byPrice).concat(data.filter(r=>r.VEHICLELOCATION!=='AZ').sort(byPrice));
+}
+
+// Column widths (in characters) sized to the longest value in each column.
+function autoColWidths(aoa){
+  var w=[];
+  aoa.forEach(function(row){row.forEach(function(v,i){var len=String(v==null?'':v).length;if(!w[i]||len>w[i])w[i]=len;});});
+  return w.map(n=>n+2);
+}
+
+// Builds the inventory PDF. Used by both the Download PDF button and the email attachment.
+// - Arizona units first, then Texas (lowest price first inside each group)
+// - Every column left-aligned
+// - Column widths size themselves to the longest text in that column
+function buildInventoryPDF(){
+  var doc=new window.jspdf.jsPDF({orientation:'landscape',unit:'pt',format:'letter'});
+  var w=doc.internal.pageSize.width;
+  var sorted=sortByLocation(cleanData);
+  var azRows=sorted.filter(r=>r.VEHICLELOCATION==='AZ');
+  var txRows=sorted.filter(r=>r.VEHICLELOCATION!=='AZ');
+  doc.setFillColor(26,26,46);doc.rect(0,0,w,36,'F');
+  doc.setTextColor(255,255,255);doc.setFontSize(13);doc.setFont('helvetica','bold');
+  doc.text('VEHICLE BUYERS - WHOLESALE INVENTORY - '+TODAY.long.toUpperCase(),w/2,22,{align:'center'});
+  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(232,184,75);
+  doc.text(cleanData.length+' Units  -  '+azRows.length+' Phoenix (AZ)  -  '+txRows.length+' Dallas (TX)  -  Nationwide Shipping',w/2,31,{align:'center'});
+  var NC=13;
+  var toRow=function(r){return [r.STOCKNO||'',r.VIN||'',r.YEAR||'',r.MAKE||'',r.MODEL||'',r.TRIM||'',fmtMi(r.ODOMETER),r.ENGINE||'',r.DRIVELINE||'',cleanTrans(r.TRANSMISSION||''),r.EXTERIORCOLOR||'',fmtPr(r.SELLINGPRICE),r.VEHICLELOCATION||''];};
+  var groupHeader=function(label,n,fill){return [{content:label+'  ('+n+' unit'+(n===1?'':'s')+')',colSpan:NC,styles:{fillColor:fill,textColor:255,fontStyle:'bold',fontSize:8}}];};
+  var body=[];
+  if(azRows.length){body.push(groupHeader('ARIZONA - PHOENIX',azRows.length,[30,90,150]));azRows.forEach(r=>body.push(toRow(r)));}
+  if(txRows.length){body.push(groupHeader('TEXAS - DALLAS',txRows.length,[170,110,20]));txRows.forEach(r=>body.push(toRow(r)));}
+  var wrap={cellWidth:'wrap'};
+  doc.autoTable({
+    startY:42,
+    head:[['STOCK #','VIN','YEAR','MAKE','MODEL','TRIM','MILES','ENGINE','DRIVELINE','TRANSMISSION','COLOR','PRICE','LOC']],
+    body:body,
+    tableWidth:'auto',
+    styles:{fontSize:7,cellPadding:3,halign:'left',valign:'middle',cellWidth:'auto',overflow:'linebreak'},
+    headStyles:{fillColor:[45,53,97],textColor:255,fontStyle:'bold',halign:'left'},
+    columnStyles:{0:wrap,1:wrap,2:wrap,6:wrap,8:wrap,11:{cellWidth:'wrap',fontStyle:'bold',textColor:[26,107,42]},12:wrap},
+    didParseCell:function(data){
+      if(data.section==='body'&&data.row.raw.length===NC){
+        var loc=data.row.raw[12];
+        data.cell.styles.fillColor=loc==='AZ'?[232,244,253]:[255,248,232];
+      }
+    },
+    margin:{left:20,right:20}
+  });
+  return doc;
+}
+
 function generatePDFBase64() {
   try {
-    var doc=new window.jspdf.jsPDF({orientation:'landscape',unit:'pt',format:'letter'});
-    var w=doc.internal.pageSize.width;
-    var az=cleanData.filter(r=>r.VEHICLELOCATION==='AZ').length;
-    var tx=cleanData.filter(r=>r.VEHICLELOCATION==='TX').length;
-    doc.setFillColor(26,26,46);doc.rect(0,0,w,36,'F');
-    doc.setTextColor(255,255,255);doc.setFontSize(13);doc.setFont('helvetica','bold');
-    doc.text('VEHICLE BUYERS - WHOLESALE INVENTORY - '+TODAY.long.toUpperCase(),w/2,22,{align:'center'});
-    doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(232,184,75);
-    doc.text(cleanData.length+' Units  -  '+az+' Phoenix (AZ)  -  '+tx+' Dallas (TX)  -  Nationwide Shipping',w/2,31,{align:'center'});
-    doc.autoTable({startY:42,head:[['STOCK #','VIN','YEAR','MAKE','MODEL','TRIM','MILES','ENGINE','DRIVELINE','TRANSMISSION','COLOR','PRICE','LOC']],body:cleanData.map(r=>[r.STOCKNO||'',r.VIN||'',r.YEAR||'',r.MAKE||'',r.MODEL||'',r.TRIM||'',fmtMi(r.ODOMETER),r.ENGINE||'',r.DRIVELINE||'',cleanTrans(r.TRANSMISSION||''),r.EXTERIORCOLOR||'',fmtPr(r.SELLINGPRICE),r.VEHICLELOCATION||'']),styles:{fontSize:7,cellPadding:3},headStyles:{fillColor:[45,53,97],textColor:255,fontStyle:'bold'},columnStyles:{0:{cellWidth:52},1:{cellWidth:82},2:{cellWidth:28},3:{cellWidth:52},4:{cellWidth:58},5:{cellWidth:90},6:{cellWidth:42},7:{cellWidth:68},8:{cellWidth:58},9:{cellWidth:90},10:{cellWidth:70},11:{cellWidth:44,fontStyle:'bold',textColor:[26,107,42]},12:{cellWidth:28}},didParseCell:function(data){if(data.section==='body'){var loc=cleanData[data.row.index]&&cleanData[data.row.index].VEHICLELOCATION;data.cell.styles.fillColor=loc==='AZ'?[232,244,253]:[255,248,232];}},margin:{left:20,right:20}});
-    return btoa(doc.output());
+    return btoa(buildInventoryPDF().output());
   } catch(e) { console.error('PDF error:',e); return ''; }
 }
 
@@ -702,7 +747,8 @@ async function syncToSheets(){
   btn.disabled=true;btn.textContent='Syncing...';
   showS('sheetsStatus','Uploading fresh inventory...','info');
   var headers=['STOCK #','VIN','YEAR','MAKE','MODEL','TRIM','MILES','ENGINE','DRIVELINE','TRANSMISSION','EXT COLOR','PRICE','LOCATION'];
-  var rows=cleanData.map(r=>[r.STOCKNO||'',r.VIN||'',r.YEAR||'',r.MAKE||'',r.MODEL||'',r.TRIM||'',parseInt(r.ODOMETER)||'',r.ENGINE||'',r.DRIVELINE||'',cleanTrans(r.TRANSMISSION||''),r.EXTERIORCOLOR||'',parseFloat(r.SELLINGPRICE)||'',r.VEHICLELOCATION||'']);
+  var sheetData=sortByLocation(cleanData);
+  var rows=sheetData.map(r=>[r.STOCKNO||'',r.VIN||'',r.YEAR||'',r.MAKE||'',r.MODEL||'',r.TRIM||'',parseInt(r.ODOMETER)||'',r.ENGINE||'',r.DRIVELINE||'',cleanTrans(r.TRANSMISSION||''),r.EXTERIORCOLOR||'',parseFloat(r.SELLINGPRICE)||'',r.VEHICLELOCATION||'']);
   var values=[headers].concat(rows);var totalRows=values.length;
   try{
     var metaRes=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+SHEET_ID,{headers:{'Authorization':'Bearer '+accessToken}});
@@ -719,12 +765,13 @@ async function syncToSheets(){
     await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+SHEET_ID+'/values/'+encodeURIComponent(SHEET_TAB)+'!A1?valueInputOption=RAW',{method:'PUT',headers:{'Authorization':'Bearer '+accessToken,'Content-Type':'application/json'},body:JSON.stringify({values:values})});
     var NC=NUM_COLS;var requests=[];
     requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:0,endRowIndex:1000,startColumnIndex:0,endColumnIndex:26},cell:{userEnteredFormat:{}},fields:'userEnteredFormat'}});
-    requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:NC},cell:{userEnteredFormat:{backgroundColor:color('#1A1A2E'),textFormat:{foregroundColor:{red:1,green:1,blue:1},bold:true,fontSize:11},horizontalAlignment:'CENTER',verticalAlignment:'MIDDLE'}},fields:'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)'}});
-    for(var i=0;i<cleanData.length;i++){var bg=cleanData[i].VEHICLELOCATION==='AZ'?color('#E8F4FD'):color('#FFF8E8');requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:i+1,endRowIndex:i+2,startColumnIndex:0,endColumnIndex:NC},cell:{userEnteredFormat:{backgroundColor:bg,textFormat:{fontSize:9},verticalAlignment:'MIDDLE'}},fields:'userEnteredFormat(backgroundColor,textFormat,verticalAlignment)'}});}
-    requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:1,endRowIndex:totalRows,startColumnIndex:11,endColumnIndex:12},cell:{userEnteredFormat:{textFormat:{bold:true,foregroundColor:color('#1a6b2a')},numberFormat:{type:'CURRENCY',pattern:'"$"#,##0'},horizontalAlignment:'CENTER'}},fields:'userEnteredFormat(textFormat,numberFormat,horizontalAlignment)'}});
-    requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:1,endRowIndex:totalRows,startColumnIndex:6,endColumnIndex:7},cell:{userEnteredFormat:{numberFormat:{type:'NUMBER',pattern:'#,##0'},horizontalAlignment:'CENTER'}},fields:'userEnteredFormat(numberFormat,horizontalAlignment)'}});
-    [0,1,2,12].forEach(col=>requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:1,endRowIndex:totalRows,startColumnIndex:col,endColumnIndex:col+1},cell:{userEnteredFormat:{horizontalAlignment:'CENTER'}},fields:'userEnteredFormat(horizontalAlignment)'}}));
-    [90,160,45,80,90,160,65,110,90,140,120,70,60].forEach((px,i)=>requests.push({updateDimensionProperties:{range:{sheetId:sheetId,dimension:'COLUMNS',startIndex:i,endIndex:i+1},properties:{pixelSize:px},fields:'pixelSize'}}));
+    requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:NC},cell:{userEnteredFormat:{backgroundColor:color('#1A1A2E'),textFormat:{foregroundColor:{red:1,green:1,blue:1},bold:true,fontSize:11},horizontalAlignment:'LEFT',verticalAlignment:'MIDDLE'}},fields:'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)'}});
+    for(var i=0;i<sheetData.length;i++){var bg=sheetData[i].VEHICLELOCATION==='AZ'?color('#E8F4FD'):color('#FFF8E8');requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:i+1,endRowIndex:i+2,startColumnIndex:0,endColumnIndex:NC},cell:{userEnteredFormat:{backgroundColor:bg,textFormat:{fontSize:9},horizontalAlignment:'LEFT',verticalAlignment:'MIDDLE'}},fields:'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)'}});}
+    requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:1,endRowIndex:totalRows,startColumnIndex:11,endColumnIndex:12},cell:{userEnteredFormat:{textFormat:{bold:true,foregroundColor:color('#1a6b2a')},numberFormat:{type:'CURRENCY',pattern:'"$"#,##0'},horizontalAlignment:'LEFT'}},fields:'userEnteredFormat(textFormat,numberFormat,horizontalAlignment)'}});
+    requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:1,endRowIndex:totalRows,startColumnIndex:6,endColumnIndex:7},cell:{userEnteredFormat:{numberFormat:{type:'NUMBER',pattern:'#,##0'},horizontalAlignment:'LEFT'}},fields:'userEnteredFormat(numberFormat,horizontalAlignment)'}});
+    // Column widths sized to the longest value (data ~7px/char at 9pt, bold 11pt header ~10px/char)
+    var dataW=autoColWidths(rows.map(r=>r.map((v,ci)=>ci===11&&v!==''?fmtPr(v):ci===6&&v!==''?fmtMi(v):v)));
+    headers.forEach((h,i)=>requests.push({updateDimensionProperties:{range:{sheetId:sheetId,dimension:'COLUMNS',startIndex:i,endIndex:i+1},properties:{pixelSize:Math.max((dataW[i]||0)*7,(h.length+2)*10)+8},fields:'pixelSize'}}));
     requests.push({updateDimensionProperties:{range:{sheetId:sheetId,dimension:'ROWS',startIndex:0,endIndex:1},properties:{pixelSize:28},fields:'pixelSize'}});
     requests.push({updateDimensionProperties:{range:{sheetId:sheetId,dimension:'ROWS',startIndex:1,endIndex:totalRows},properties:{pixelSize:20},fields:'pixelSize'}});
     requests.push({updateSheetProperties:{properties:{sheetId:sheetId,gridProperties:{frozenRowCount:1}},fields:'gridProperties.frozenRowCount'}});
@@ -758,25 +805,34 @@ function copyBCC(){
 
 function downloadExcel(){
   var wb=XLSX.utils.book_new();
-  var wsData=[['STOCK #','VIN','YEAR','MAKE','MODEL','TRIM','MILES','ENGINE','DRIVELINE','TRANSMISSION','EXT COLOR','PRICE','LOCATION']].concat(cleanData.map(r=>[r.STOCKNO||'',r.VIN||'',r.YEAR||'',r.MAKE||'',r.MODEL||'',r.TRIM||'',parseInt(r.ODOMETER)||'',r.ENGINE||'',r.DRIVELINE||'',cleanTrans(r.TRANSMISSION||''),r.EXTERIORCOLOR||'',parseFloat(r.SELLINGPRICE)||'',r.VEHICLELOCATION||'']));
+  var data=sortByLocation(cleanData);
+  var headers=['STOCK #','VIN','YEAR','MAKE','MODEL','TRIM','MILES','ENGINE','DRIVELINE','TRANSMISSION','EXT COLOR','PRICE','LOCATION'];
+  var wsData=[headers].concat(data.map(r=>[r.STOCKNO||'',r.VIN||'',r.YEAR||'',r.MAKE||'',r.MODEL||'',r.TRIM||'',parseInt(r.ODOMETER)||'',r.ENGINE||'',r.DRIVELINE||'',cleanTrans(r.TRANSMISSION||''),r.EXTERIORCOLOR||'',parseFloat(r.SELLINGPRICE)||'',r.VEHICLELOCATION||'']));
   var ws=XLSX.utils.aoa_to_sheet(wsData);
-  ws['!cols']=[11,20,6,11,12,20,9,16,14,20,18,10,9].map(w=>({wch:w}));
+  // Widths based on how the values look once formatted (e.g. "$18,450", "48,211")
+  ws['!cols']=autoColWidths(wsData.map((row,ri)=>ri===0?row:row.map((v,ci)=>ci===11&&v!==''?fmtPr(v):ci===6&&v!==''?fmtMi(v):v))).map(w=>({wch:w}));
+  // Left-align every cell, header bar, row colors by location, number formats
+  var range=XLSX.utils.decode_range(ws['!ref']);
+  for(var R=range.s.r;R<=range.e.r;R++){
+    for(var C=range.s.c;C<=range.e.c;C++){
+      var ref=XLSX.utils.encode_cell({r:R,c:C});
+      if(!ws[ref])ws[ref]={t:'s',v:''};
+      var st={alignment:{horizontal:'left',vertical:'center'},font:{sz:10}};
+      if(R===0){st.fill={fgColor:{rgb:'1A1A2E'}};st.font={bold:true,color:{rgb:'FFFFFF'},sz:11};}
+      else{
+        st.fill={fgColor:{rgb:data[R-1].VEHICLELOCATION==='AZ'?'E8F4FD':'FFF8E8'}};
+        if(C===6&&ws[ref].t==='n')ws[ref].z='#,##0';
+        if(C===11){if(ws[ref].t==='n')ws[ref].z='"$"#,##0';st.font={bold:true,color:{rgb:'1A6B2A'},sz:10};}
+      }
+      ws[ref].s=st;
+    }
+  }
   XLSX.utils.book_append_sheet(wb,ws,'Inventory');
   XLSX.writeFile(wb,'VehicleBuyers_Inventory_'+TODAY.short.replace('/','_')+'.xlsx');
 }
 
 function downloadPDF(){
-  var doc=new window.jspdf.jsPDF({orientation:'landscape',unit:'pt',format:'letter'});
-  var w=doc.internal.pageSize.width;
-  var az=cleanData.filter(r=>r.VEHICLELOCATION==='AZ').length;
-  var tx=cleanData.filter(r=>r.VEHICLELOCATION==='TX').length;
-  doc.setFillColor(26,26,46);doc.rect(0,0,w,36,'F');
-  doc.setTextColor(255,255,255);doc.setFontSize(13);doc.setFont('helvetica','bold');
-  doc.text('VEHICLE BUYERS - WHOLESALE INVENTORY - '+TODAY.long.toUpperCase(),w/2,22,{align:'center'});
-  doc.setFontSize(9);doc.setFont('helvetica','normal');doc.setTextColor(232,184,75);
-  doc.text(cleanData.length+' Units  -  '+az+' Phoenix (AZ)  -  '+tx+' Dallas (TX)  -  Nationwide Shipping',w/2,31,{align:'center'});
-  doc.autoTable({startY:42,head:[['STOCK #','VIN','YEAR','MAKE','MODEL','TRIM','MILES','ENGINE','DRIVELINE','TRANSMISSION','COLOR','PRICE','LOC']],body:cleanData.map(r=>[r.STOCKNO||'',r.VIN||'',r.YEAR||'',r.MAKE||'',r.MODEL||'',r.TRIM||'',fmtMi(r.ODOMETER),r.ENGINE||'',r.DRIVELINE||'',cleanTrans(r.TRANSMISSION||''),r.EXTERIORCOLOR||'',fmtPr(r.SELLINGPRICE),r.VEHICLELOCATION||'']),styles:{fontSize:7,cellPadding:3},headStyles:{fillColor:[45,53,97],textColor:255,fontStyle:'bold'},columnStyles:{0:{cellWidth:52},1:{cellWidth:82},2:{cellWidth:28},3:{cellWidth:52},4:{cellWidth:58},5:{cellWidth:90},6:{cellWidth:42},7:{cellWidth:68},8:{cellWidth:58},9:{cellWidth:90},10:{cellWidth:70},11:{cellWidth:44,fontStyle:'bold',textColor:[26,107,42]},12:{cellWidth:28}},didParseCell:function(data){if(data.section==='body'){var loc=cleanData[data.row.index]&&cleanData[data.row.index].VEHICLELOCATION;data.cell.styles.fillColor=loc==='AZ'?[232,244,253]:[255,248,232];}},margin:{left:20,right:20}});
-  doc.save('VehicleBuyers_Inventory_'+TODAY.short.replace('/','_')+'.pdf');
+  buildInventoryPDF().save('VehicleBuyers_Inventory_'+TODAY.short.replace('/','_')+'.pdf');
 }
 
 function showS(id,msg,type){var el=document.getElementById(id);if(!msg){el.style.display='none';return;}el.textContent=msg;el.className='sbar '+type;el.style.display='block';}
